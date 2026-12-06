@@ -1,0 +1,72 @@
+# Manually copies an image from GitHub Container Registry to AWS ECR.
+# Run it from the Actions tab: "Copy image from GHCR to ECR" > Run workflow.
+#
+# One-time setup:
+#   1. terraform apply in infra/app (creates the ECR repository and the role for GitHub).
+#   2. GitHub repo > Settings > Secrets and variables > Actions > Variables: add
+#      AWS_ROLE_ARN = the output github_actions_role_arn.
+name: Push image to ECR
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: "Tag in ghcr.io to copy (a commit SHA or latest)"
+        required: true
+        default: latest
+      target_tag:
+        description: "Tag in ECR. Leave empty to use v<version from .version>, e.g. v0.1"
+        required: false
+
+permissions:
+  contents: read
+  packages: read # pull from ghcr.io
+  id-token: write # get the OIDC token that AWS trusts
+
+env:
+  AWS_REGION: eu-central-1
+  ECR_REPOSITORY: faq-agent
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5 # only needed to read .version
+
+      - name: Target tag (input, or v + the version in .version)
+        run: |
+          TAG="${{ inputs.target_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="v$(grep -oE '[0-9]+(\.[0-9]+)*' .version | head -1)"
+          fi
+          echo "Target tag: $TAG"
+          echo "TARGET_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Pull from ghcr.io
+        run: |
+          SOURCE="ghcr.io/${GITHUB_REPOSITORY,,}:${{ inputs.source_tag }}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "$SOURCE"
+          echo "SOURCE=$SOURCE" >> "$GITHUB_ENV"
+
+      - name: Log in to AWS (OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Tag and push to ECR
+        run: |
+          TARGET="${{ steps.ecr.outputs.registry }}/$ECR_REPOSITORY:$TARGET_TAG"
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TARGET_TAG" >/dev/null 2>&1; then
+            echo "::error::$TARGET_TAG already exists in ECR (tags are immutable). Bump the version in .version first."
+            exit 1
+          fi
+          docker tag "$SOURCE" "$TARGET"
+          docker push "$TARGET"
+          echo "Pushed $TARGET" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deploy it with: terraform apply (uses .version) or terraform apply -var image_tag=$TARGET_TAG" >> "$GITHUB_STEP_SUMMARY"

@@ -21,6 +21,7 @@ internet ──▶ ALB (port 80) ──▶ ECS service (Fargate, 1 container, po
 | `network.tf` | 2 security groups (reads the default VPC) | data sources, `for_each` |
 | `ecr.tf` | Docker registry | |
 | `secrets.tf` | empty secret for the API key | |
+| `github_oidc.tf` | OIDC provider and a role that lets GitHub Actions push to ECR | trust policy with conditions |
 | `s3.tf` | private bucket for the FAQ documents, uploads `src/faq_agent/docs/*.md` | `for_each` over `fileset()` |
 | `iam.tf` | execution role and task role (the task role may read the docs bucket) | references between resources |
 | `alb.tf` | load balancer, target group, listener | |
@@ -94,6 +95,26 @@ ECS console under Deployments.
 ```powershell
 terraform destroy
 ```
+
+## Deploy an image from GitHub (optional)
+
+CI pushes every `master` build to `ghcr.io/niklasschuster/rag_pipeline`. The manual workflow
+**Copy image from GHCR to ECR** (Actions tab > Run workflow) copies one of those images to ECR under a
+new tag. GitHub logs in to AWS with OIDC (`github_oidc.tf`), so no AWS keys are stored in GitHub.
+
+One-time setup: after `terraform apply`, add the output `github_actions_role_arn` as the repository
+variable `AWS_ROLE_ARN` (GitHub repo > Settings > Secrets and variables > Actions > Variables).
+The version comes from the `.version` file in the project root: `version="0.1"` becomes the image tag
+`v0.1`. To release, bump `.version`, push, wait for CI, run the workflow (leave `target_tag` empty),
+then `terraform apply`. Terraform reads the same file, so no `-var image_tag` is needed. ECR tags are
+immutable, so the workflow stops if that version already exists.
+
+The manual workflow **Deploy to ECS** then puts that tag live without Terraform: it registers a new
+task definition revision with the new image, updates the service, and fails if ECS rolled back.
+Terraform ignores which task definition the service runs (`ignore_changes` in `ecs.tf`), so a later
+`terraform apply` never undoes a deployment: Terraform owns the infrastructure, the workflow owns
+the deployments. If the repository secret `MISTRAL_API_KEY` is set in GitHub, the workflow also writes
+it to Secrets Manager, so step 2 above isn't needed after a fresh `terraform apply`.
 
 ## Updating the FAQ documents
 

@@ -1,0 +1,98 @@
+# Manually deploys an image that is already in ECR to the ECS service.
+# Run it from the Actions tab: "Deploy to ECS" > Run workflow.
+#
+# It does what `terraform apply -var image_tag=...` does for the image, without needing the
+# Terraform state: copy the current task definition, swap the image, register it as a new
+# revision, point the service at it and wait until the new container is healthy.
+# Needs the same one-time setup as "Copy image from GHCR to ECR" (AWS_ROLE_ARN), plus the repository
+# secret MISTRAL_API_KEY (Settings > Secrets and variables > Actions > Secrets), which is written to
+# AWS Secrets Manager on every deploy. So after a terraform destroy + apply, no manual step is needed.
+name: Deploy to ECS
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "ECR tag to deploy. Leave empty to use v<version from .version>, e.g. v0.1"
+        required: false
+
+permissions:
+  contents: read
+  id-token: write # get the OIDC token that AWS trusts
+
+concurrency: deploy-ecs # never run two deployments at the same time
+
+env:
+  AWS_REGION: eu-central-1
+  NAME: faq-agent # ECR repository, ECS cluster, service and task definition family
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5 # only needed to read .version
+
+      - name: Image tag (input, or v + the version in .version)
+        run: |
+          TAG="${{ inputs.image_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="v$(grep -oE '[0-9]+(\.[0-9]+)*' .version | head -1)"
+          fi
+          echo "Image tag: $TAG"
+          echo "IMAGE_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Log in to AWS (OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check the image exists in ECR
+        run: |
+          if ! aws ecr describe-images --repository-name "$NAME" --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "::error::$IMAGE_TAG is not in ECR. Run 'Copy image from GHCR to ECR' first."
+            exit 1
+          fi
+
+      - name: Write the Mistral API key to Secrets Manager
+        env:
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+        run: |
+          if [ -z "$MISTRAL_API_KEY" ]; then
+            echo "::warning::Repository secret MISTRAL_API_KEY is not set, keeping the value in AWS as it is."
+            exit 0
+          fi
+          aws secretsmanager put-secret-value --secret-id "$NAME/mistral-api-key" \
+            --secret-string "$MISTRAL_API_KEY" --query VersionId --output text
+
+      - name: Register a new task definition revision with that image
+        run: |
+          CURRENT=$(aws ecs describe-task-definition --task-definition "$NAME" --query taskDefinition)
+          REGISTRY=$(echo "$CURRENT" | jq -r '.containerDefinitions[0].image' | cut -d: -f1)
+          # Keep everything, change only the image. Remove the read-only fields AWS adds itself.
+          NEW=$(echo "$CURRENT" | jq --arg img "$REGISTRY:$IMAGE_TAG" '
+            .containerDefinitions[0].image = $img
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                  .registeredAt, .registeredBy, .deregisteredAt)')
+          ARN=$(aws ecs register-task-definition --cli-input-json "$NEW" \
+                  --query taskDefinition.taskDefinitionArn --output text)
+          echo "Registered $ARN"
+          echo "TASK_DEFINITION=$ARN" >> "$GITHUB_ENV"
+
+      - name: Update the service and wait until it is stable
+        run: |
+          COUNT=$(aws ecs update-service --cluster "$NAME" --service "$NAME" \
+            --task-definition "$TASK_DEFINITION" --query 'service.desiredCount' --output text)
+          if [ "$COUNT" = "0" ]; then
+            echo "::warning::desired_count is 0, so no container will start. Use terraform apply to scale up."
+          fi
+          # Waits until the service has settled (up to 10 minutes).
+          aws ecs wait services-stable --cluster "$NAME" --services "$NAME"
+          # "Stable" is also true after a rollback, so check the new revision really is the one running.
+          RUNNING=$(aws ecs describe-services --cluster "$NAME" --services "$NAME" \
+            --query 'services[0].deployments[?status==`PRIMARY`].taskDefinition | [0]' --output text)
+          if [ "$RUNNING" != "$TASK_DEFINITION" ]; then
+            echo "::error::Deployment failed and was rolled back. Check the logs in CloudWatch (/ecs/$NAME)."
+            exit 1
+          fi
+          echo "Deployed $IMAGE_TAG ($TASK_DEFINITION)" >> "$GITHUB_STEP_SUMMARY"

@@ -89,6 +89,7 @@ $0.06 per hour while running. `terraform destroy` removes everything.
 ## CI
 
 `.github/workflows/ci.yml` runs on every push: ruff and pytest, `terraform fmt/validate/test` for
-`infra/app` (against a mocked AWS), and a Docker build.
+`infra/app` (against a mocked AWS), and a Docker build. On `master`, once the tests pass, the image is
+pushed to GitHub Container Registry as `ghcr.io/niklasschuster/rag_pipeline` (tags: commit SHA and `latest`).
 
 All company names and prices in the documents are fictional.

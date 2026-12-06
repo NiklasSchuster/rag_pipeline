@@ -3,6 +3,11 @@ output "url" {
   value       = "http://${aws_lb.app.dns_name}"
 }
 
+output "image_tag" {
+  description = "The image tag ECS runs."
+  value       = local.image_tag
+}
+
 output "ecr_repository_url" {
   value = aws_ecr_repository.app.repository_url
 }
@@ -17,4 +22,9 @@ output "log_group" {
 
 output "docs_bucket" {
   value = aws_s3_bucket.docs.id
+}
+
+output "github_actions_role_arn" {
+  description = "Set this as the repository variable AWS_ROLE_ARN in GitHub."
+  value       = aws_iam_role.github_actions.arn
 }

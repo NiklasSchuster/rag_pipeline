@@ -1,3 +1,10 @@
+# The image tag comes from the .version file in the project root (e.g. version="0.1" -> "v0.1"),
+# unless -var image_tag=... is given. The "Copy image from GHCR to ECR" workflow uses the same rule.
+locals {
+  version   = regex("[0-9]+(?:\\.[0-9]+)*", file("${path.module}/../../.version"))
+  image_tag = coalesce(var.image_tag, "v${local.version}")
+}
+
 # ECS Fargate: runs the container without servers to manage.
 #   cluster         = a group of services
 #   task definition = the recipe: image, CPU, memory, env vars, secrets, logging
@@ -23,7 +30,7 @@ resource "aws_ecs_task_definition" "app" {
 
   container_definitions = jsonencode([{
     name         = "app"
-    image        = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
+    image        = "${aws_ecr_repository.app.repository_url}:${local.image_tag}"
     essential    = true
     portMappings = [{ containerPort = 8000 }]
 
@@ -71,6 +78,13 @@ resource "aws_ecs_service" "app" {
   deployment_circuit_breaker {
     enable   = true
     rollback = true
+  }
+
+  # Deployments (which image runs) are done by the "Deploy to ECS" GitHub workflow, not by
+  # Terraform. Without this, every terraform apply would switch the service back to the task
+  # definition below. Terraform still creates the service and the first task definition.
+  lifecycle {
+    ignore_changes = [task_definition]
   }
 
   depends_on = [aws_lb_listener.http]

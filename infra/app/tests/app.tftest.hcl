@@ -61,8 +61,13 @@ run "deploys_with_defaults" {
   }
 
   assert {
-    condition     = jsondecode(aws_ecs_task_definition.app.container_definitions)[0].image == "123456789012.dkr.ecr.eu-central-1.amazonaws.com/faq-agent:v1"
-    error_message = "The task should run the v1 image from our ECR repository."
+    condition     = jsondecode(aws_ecs_task_definition.app.container_definitions)[0].image == "123456789012.dkr.ecr.eu-central-1.amazonaws.com/faq-agent:${output.image_tag}"
+    error_message = "The task should run the image tag from .version from our ECR repository."
+  }
+
+  assert {
+    condition     = can(regex("^v[0-9]+(\\.[0-9]+)*$", output.image_tag))
+    error_message = "The default image tag should be v<version from .version>, e.g. v0.1."
   }
 }
 
@@ -76,5 +81,18 @@ run "can_be_scaled_to_zero" {
   assert {
     condition     = aws_ecs_service.app.desired_count == 0
     error_message = "desired_count = 0 should stop all containers."
+  }
+}
+
+run "image_tag_can_be_overridden" {
+  command = plan
+
+  variables {
+    image_tag = "v9"
+  }
+
+  assert {
+    condition     = output.image_tag == "v9"
+    error_message = "-var image_tag should win over the .version file."
   }
 }
