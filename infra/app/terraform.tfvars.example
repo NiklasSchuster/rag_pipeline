@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars to change defaults.
+region        = "eu-central-1"
+name          = "faq-agent"
+image_tag     = "v1"
+desired_count = 1

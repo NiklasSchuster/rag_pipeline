@@ -1,0 +1,41 @@
+[project]
+name = "faq-agent"
+version = "0.1.0"
+description = "Learning project: a small LangGraph agent served with FastAPI and deployed to AWS with Terraform."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "langchain-mistralai",
+    "langchain-core>=1.8.5",
+    "langgraph>=1.2.24",
+    "pydantic-settings>=2.16.3",
+    "python-dotenv>=1.0.0",
+    "rank-bm25>=0.2.2",
+    "uvicorn[standard]>=0.54.0",
+    "pydantic",
+    "boto3>=1.44.13",
+    "tokenizers>=0.23.3",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "moto[s3]>=5.2.6",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
